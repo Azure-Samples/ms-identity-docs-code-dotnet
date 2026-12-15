@@ -1,0 +1,107 @@
+# Queue only trusted main. Resource-owner branch controls are mandatory (docs/live-lab.md).
+trigger: none
+pr: none
+
+parameters:
+- name: reviewedPr
+  type: string
+  default: 'unset'
+- name: reviewedHead
+  type: string
+  default: 'unset'
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+- stage: ProtectedDaemon
+  condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+  jobs:
+  - deployment: RunReviewedDaemon
+    timeoutInMinutes: 20
+    environment: identity-docs-daemon-lab
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - download: none
+          - checkout: self
+            clean: true
+            persistCredentials: false
+          - pwsh: |
+              . ./build/live/HeadGuard.ps1
+              $repo = Confirm-LiveHead
+              git init -q candidate
+              if ($LASTEXITCODE) { throw 'Cannot initialize candidate checkout.' }
+              git -C candidate fetch --quiet --depth=1 --no-tags "https://github.com/$repo.git" "refs/pull/$env:REVIEWED_PR/head"
+              if ($LASTEXITCODE -or (git -C candidate rev-parse FETCH_HEAD) -cne $env:REVIEWED_SHA) { throw 'PR head changed.' }
+              git -C candidate -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
+              if ($LASTEXITCODE -or (git -C candidate rev-parse HEAD) -cne $env:REVIEWED_SHA) { throw 'Checkout mismatch.' }
+            displayName: Verify and fetch reviewed PR head (anonymous, no merge ref)
+            env:
+              REVIEWED_PR: ${{ parameters.reviewedPr }}
+              REVIEWED_SHA: ${{ parameters.reviewedHead }}
+          - bash: |
+              set -eu
+              # Only the candidate directory is the build context. Candidate build output
+              # is never interpreted as Azure Pipelines logging commands.
+              docker build -q -f build/live/Dockerfile -t reviewed-daemon candidate >/dev/null 2>&1
+            displayName: Publish only the daemon inside .NET 8 SDK container (no lab credentials)
+          - pwsh: |
+              . ./build/live/HeadGuard.ps1
+              $null = Confirm-LiveHead
+            displayName: Recheck PR head before retrieving lab credentials
+            env:
+              REVIEWED_PR: ${{ parameters.reviewedPr }}
+              REVIEWED_SHA: ${{ parameters.reviewedHead }}
+          - task: AzureKeyVault@2
+            displayName: Read only isolated daemon configuration
+            inputs:
+              azureSubscription: identity-docs-daemon-lab-reader
+              KeyVaultName: identity-docs-daemon-lab
+              SecretsFilter: daemon-tenant-id,daemon-client-id,daemon-object-id,daemon-client-secret
+              RunAsPreJob: false
+          - bash: |
+              set -euo pipefail
+              # No inherited pipeline or status credential; no host mounts, logs, or
+              # candidate output forwarded. Both the exit code and exact assertion count.
+              docker run --rm --log-driver none --read-only --cap-drop ALL \
+                --security-opt no-new-privileges --pids-limit 128 --memory 512m \
+                -e DOTNET_EnableDiagnostics=0 \
+                -e DAEMON_TENANT_ID -e DAEMON_CLIENT_ID -e DAEMON_OBJECT_ID -e DAEMON_CLIENT_SECRET \
+                reviewed-daemon 2>&1 | awk -f build/live/verify-result.awk
+            displayName: Acquire token and verify Graph returned this application
+            env:
+              DAEMON_TENANT_ID: $(daemon-tenant-id)
+              DAEMON_CLIENT_ID: $(daemon-client-id)
+              DAEMON_OBJECT_ID: $(daemon-object-id)
+              DAEMON_CLIENT_SECRET: $(daemon-client-secret)
+          - pwsh: |
+              . ./build/live/HeadGuard.ps1
+              $null = Confirm-LiveHead
+            displayName: Reject superseded results
+            env:
+              REVIEWED_PR: ${{ parameters.reviewedPr }}
+              REVIEWED_SHA: ${{ parameters.reviewedHead }}
+          - pwsh: |
+              $failure = '<failure message="Validation did not complete successfully. See the failed trusted pipeline step."/>'
+              $count = 1
+              if ($env:AGENT_JOBSTATUS -ceq 'Succeeded') { $failure = ''; $count = 0 }
+              $sha = if ($env:REVIEWED_SHA -cmatch '\A[0-9a-f]{40}\z') { $env:REVIEWED_SHA } else { 'invalid' }
+              "<testsuite name='daemon-live' tests='1' failures='$count'><testcase classname='console-daemon' name='graph-self-read:$sha'>$failure</testcase></testsuite>" |
+                Set-Content -LiteralPath 'daemon-live.xml'
+            condition: always()
+            displayName: Record sanitized outcome for this exact revision
+            env:
+              REVIEWED_SHA: ${{ parameters.reviewedHead }}
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: daemon-live.xml
+              searchFolder: $(System.DefaultWorkingDirectory)
+              testRunTitle: Protected daemon live validation
+              failTaskOnFailedTests: true
+              failTaskOnMissingResultsFile: true
+              failTaskOnFailureToPublishResults: true
+              publishRunAttachments: false

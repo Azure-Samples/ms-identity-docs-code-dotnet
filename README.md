@@ -24,6 +24,7 @@ Each project demonstrates one or more aspects of using the Microsoft identity pl
 
 ## Resources
 
+- [Sample CI, dependency maintenance, and protected live validation](./docs/maintenance-harness.md)
 - Documentation on learn.microsoft.com
   - [Microsoft identity platform product documentation](https://learn.microsoft.com/azure/active-directory/develop/)
   - [Microsoft Authentication Library (MSAL) documentation](https://learn.microsoft.com/azure/active-directory/develop/msal-overview)
