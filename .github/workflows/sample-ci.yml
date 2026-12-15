@@ -1,0 +1,106 @@
+name: Sample CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SAMPLE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  samples:
+    name: ${{ matrix.project }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: console-cli/cli.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+          - { project: console-daemon/Cli.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+          - { project: desktop-winforms/MsalExample.csproj, runner: windows-2022, sdk: '8.0.428' }
+          - { project: desktop-wpf/MsalExample.csproj, runner: windows-2022, sdk: '8.0.428' }
+          - { project: desktop-winui/WinUIApp.csproj, runner: windows-2022, sdk: '8.0.428' }
+          - { project: xplat-maui/XPlat.csproj, runner: windows-2022, sdk: '6.0.428' }
+          - { project: spa-blazor-wasm/BlazorWasm.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+          - { project: web-app-aspnet/WebApp.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+          - { project: web-app-blazor-server/BlazorServerWebApp.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+          - { project: web-api/Api.csproj, runner: ubuntu-22.04, sdk: '9.0.321' }
+          - { project: web-api-azure-function/Api.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+          - { project: web-api-obo-client/Api.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+          - { project: web-api-obo-user/Api.csproj, runner: ubuntu-22.04, sdk: '8.0.428' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      PROJECT: ${{ matrix.project }}
+      SDK: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ env.SAMPLE_SHA }}
+          persist-credentials: false
+      - name: Pin SDK resolver (including Visual Studio MSBuild)
+        shell: pwsh
+        run: |
+          @{sdk = @{version = $env:SDK; rollForward = 'disable'}} | ConvertTo-Json | Set-Content global.json
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ matrix.sdk }}
+      - name: Build and execute required native tests
+        shell: pwsh
+        run: ./build/ci/Invoke-Sample.ps1 -Project $env:PROJECT -Sdk $env:SDK
+      - name: Record setup failures
+        if: always()
+        id: result
+        shell: pwsh
+        run: |
+          $name = ($env:PROJECT -split '/')[0]
+          "name=$name" >> $env:GITHUB_OUTPUT
+          $path = "build/ci/obj/results/$name.json"
+          if (!(Test-Path $path)) {
+            New-Item build/ci/obj/results -ItemType Directory -Force | Out-Null
+            @{scenario=$name; commit=$env:SAMPLE_SHA; sdk=$env:SDK; status='failed'; phase='setup-or-interruption'} | ConvertTo-Json | Set-Content $path
+          }
+      - name: Upload sanitized scenario result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sample-${{ steps.result.outputs.name }}-${{ github.run_attempt }}
+          path: build/ci/obj/results/${{ steps.result.outputs.name }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  harness:
+    name: Offline updater tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ env.SAMPLE_SHA }}
+          persist-credentials: false
+      - name: Execute required offline cases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          pwsh -NoProfile -File maintenance/Test-Updater.ps1
+          pwsh -NoProfile -File build/live/Test-HeadGuard.ps1
+      - name: Record harness outcome
+        if: always()
+        shell: pwsh
+        env:
+          OUTCOME: ${{ job.status }}
+        run: |
+          @{scenario='offline-updater'; commit=$env:SAMPLE_SHA; status=$env:OUTCOME} | ConvertTo-Json | Set-Content harness-result.json
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: offline-updater-${{ github.run_attempt }}
+          path: harness-result.json
+          if-no-files-found: error
+          retention-days: 7

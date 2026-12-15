@@ -61,11 +61,11 @@ Use these settings in your app registration.
 
 ### 2. Update application code with values from app registration
 
-In _Program.cs_, update each variable with values from the app registration you created in the previous step.
+For a local manual run, update the placeholders in _Program.cs_ with values from your app registration. Do not commit credentials or share the raw Graph output.
 
 ```csharp
 // Full directory URL, in the form of https://login.microsoftonline.com/<tenant_id>
-Authority = " https://login.microsoftonline.com/Enter the tenant ID obtained from the Microsoft Entra admin center",
+Authority = "https://login.microsoftonline.com/Enter the tenant ID obtained from the Microsoft Entra admin center",
 // 'Enter the client ID obtained from the Microsoft Entra admin center
 ClientId = "Enter the client ID obtained from the Microsoft Entra admin center",
 // Client secret 'Value' (not its ID) from 'Client secrets' in the Microsoft Entra admin center
@@ -103,6 +103,10 @@ If successful, an output simialir to the following is displayed in the console (
 This .NET (C#) console application uses a client secret as its credentials to retrieve an access token that's scoped for the Microsoft Graph API, and then uses that token to access its own application registration information.
 
 The Microsoft Graph response data is then written to the console. This .NET (C#) console app uses [Microsoft Authentication Library (MSAL)](https://github.com/AzureAD/microsoft-authentication-library-for-dotnet).
+
+### Optional protected CI mode
+
+`dotnet run -- --verify-self` uses the same token acquisition and Graph request, but ignores the local placeholders. Supply `DAEMON_TENANT_ID`, `DAEMON_CLIENT_ID`, `DAEMON_OBJECT_ID` (the **app registration** object ID), and `DAEMON_CLIENT_SECRET` through an approved secret store. The daemon requests only `id` and `appId`, checks HTTP 200 and verifies both identifiers. It prints a fixed pass message or returns a nonzero exit code without printing the Graph response. Reading the app's own registration requires no added Graph permissions or admin consent. See [protected live validation](../docs/live-lab.md) for approvals, Key Vault and rotation.
 
 ## Reporting problems
 
